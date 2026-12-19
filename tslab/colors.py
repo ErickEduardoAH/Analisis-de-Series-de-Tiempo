@@ -1,0 +1,29 @@
+"""Shared visualization and editorial colors for tslab."""
+
+# Visualization palette
+MAINBLUE = "#1F4E79"
+DARKBLUE = "#00008B"
+SOFTBLUE = "#EAEAF2"
+TEAL = "#008080"
+ORANGE = "#E67E00"
+RED = "#FF0000"
+
+# Editorial palette
+LIGHTBLUE = "#E1F0FF"
+BOOKGRAY = "#F3F4F5"
+BOOKDARKGRAY = "#4A4A4A"
+CODEGREEN = "#3A7D44"
+CODEBLUE = "#235789"
+CODEORANGE = "#C56A1A"
+SUCCESSGREEN = "#2E8B57"
+IDEA = "#1F7179"
+WARNINGORANGE = "#D97706"
+EXAMPLEGRAY = "#F7F8FA"
+DARKGRAY = "#555555"
+
+# Complementary backgrounds
+SOFTGREEN = "#F1F8F4"
+SOFTTEAL = "#EDF5F5"
+SOFTORANGE = "#FFF7ED"
+WHITE = "#FFFFFF"
+
