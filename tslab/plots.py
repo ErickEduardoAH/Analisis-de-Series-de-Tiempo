@@ -251,3 +251,63 @@ def ts_series(
                   bbox_transform=anchor, ncols=3, fontsize=11, handlelength=3,
                   frameon=True, facecolor="white", edgecolor="#B0B0B0", framealpha=1)
     return fig, ax
+
+
+def ts_cv_errors(cv_df, horizon_df, metrics=("RMSE", "MAE"), *,
+                 ylabel="Error", time_unit="periodos", show_mean=True,
+                 sharey=True, figsize=(15, 5), legend=True):
+    """Grafica errores por ventana y por horizonte en dos paneles.
+
+    cv_df y horizon_df son las tablas de time_series_cv con by_horizon=True.
+    metrics admite nombres de columnas o un diccionario de estilos de línea
+    de Matplotlib por métrica. ylabel indica las unidades del error y
+    time_unit las del horizonte. show_mean añade al primer panel la media
+    aritmética de la primera métrica entre ventanas, sin ponderar por tamaño.
+    sharey comparte la escala vertical, figsize fija el tamaño en pulgadas
+    y legend controla ambas leyendas. Devuelve (fig, axes) sin llamar a show.
+    """
+    if isinstance(metrics, str):
+        metrics = [metrics]
+    names = list(metrics)
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Selecciona al menos una métrica y evita nombres repetidos.")
+    for table in (cv_df, horizon_df):
+        if not isinstance(table, pd.DataFrame) or table.empty:
+            raise ValueError("Se requieren dos DataFrames con observaciones.")
+        for name in names:
+            if name not in table or not pd.api.types.is_numeric_dtype(table[name]):
+                raise ValueError(f"Se requiere la columna numérica '{name}' en ambas tablas.")
+
+    palette = (MAINBLUE, ORANGE, TEAL, DARKBLUE, CODEGREEN, DARKGRAY)
+    styles = {}
+    for i, name in enumerate(names):
+        style = metrics[name] if isinstance(metrics, dict) else {}
+        if not isinstance(style, dict):
+            style = {"color": style}
+        defaults = dict(color=palette[i % len(palette)], marker="o",
+                        linestyle="--" if i % 2 else "-", linewidth=1.8)
+        styles[name] = defaults | mpl.cbook.normalize_kwargs(style, mpl.lines.Line2D)
+
+    first = names[0]
+    primary = styles.pop(first)
+    levels = {}
+    if show_mean:
+        mean = cv_df[first].mean()
+        if pd.notna(mean) and np.isfinite(mean):
+            levels[mean] = dict(color=RED, linestyle="--", linewidth=1.2,
+                                label=f"{first} promedio")
+
+    fig, axes = plt.subplots(1, 2, figsize=figsize, sharey=sharey,
+                             facecolor="white", layout="constrained")
+    panels = (
+        (cv_df, "Error por ventana de validación", "Ventana de validación"),
+        (horizon_df, "Error por horizonte de pronóstico",
+         f"Horizonte de pronóstico ({time_unit})"),
+    )
+    for i, (table, title, xlabel) in enumerate(panels):
+        stride = max(1, (len(table) + 11) // 12)
+        ts_series(table, column=first, additional=styles, ax=axes[i],
+                  levels=levels if i == 0 else None, use_index=True,
+                  title=title, xlabel=xlabel, ylabel="" if i and sharey else ylabel,
+                  xticks=table.index[::stride], legend=legend, **primary)
+    return fig, axes

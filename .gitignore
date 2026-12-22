@@ -35,3 +35,7 @@ htmlcov/
 ._*
 Thumbs.db
 Desktop.ini
+
+# Datos originales y notebook de limpieza de ATUS
+/conjunto_de_datos_ATUS/
+/volumen_I/Atus.ipynb

@@ -142,7 +142,15 @@ def brown_forecast(df, Xt, alpha, window=None, center=False, h=1, freq=None,
     if center and window is None:
         raise ValueError("center=True requires a window size.")
     levels, trends = _brown_components(df[Xt], alpha, window)
-    forecasts = levels[-1] + np.arange(1, h + 1) * trends[-1]
+    return _trend_forecast(df, Xt, levels, trends, window, center, h, freq, forecast_only)
+
+
+def _trend_forecast(df, Xt, levels, trends, window, center, h, freq, forecast_only,
+                    phi=1.0):
+    """Align historical levels and extrapolate the final level and slope."""
+    steps = np.arange(1, h + 1)
+    damping = steps if phi == 1 else np.cumsum(phi ** steps)
+    forecasts = levels[-1] + damping * trends[-1]
     if window is not None:
         right = (window - 1) // 2 if center else 0
         levels = np.pad(levels, (window - 1 - right, right), constant_values=np.nan)
@@ -210,6 +218,132 @@ def optimize_brown_alpha(df, Xt, window=None, center=False, freq=None,
         return np.mean((actual - predictions) ** 2)
 
     return _optimize_alpha(brown_objective, bounds)
+
+
+def holt_forecast(df, Xt, alpha, beta, window=None, center=False, h=1,
+                  freq=None, forecast_only=True):
+    """Fit Holt's linear trend to column Xt of a chronological DataFrame.
+
+    alpha and beta control level and trend smoothing, respectively, in [0, 1].
+    The first value initializes the level and the first difference initializes
+    the slope. With window=None, use the entire series. Otherwise restart
+    both recursions in every complete window of at least two observations.
+    center=True aligns historical window estimates with their centers only.
+
+    Return a DataFrame with historical levels and h linear forecasts in
+    <Xt>_hat. Use h=0 for smoothing only. Pass freq to extend_index and
+    set forecast_only=False to retain all original columns.
+    """
+    return holt_damped_forecast(df, Xt, alpha, beta, 1.0, window, center, h,
+                                freq, forecast_only)
+
+
+def holt_damped_forecast(df, Xt, alpha, beta, phi, window=None, center=False,
+                         h=1, freq=None, forecast_only=True):
+    """Fit nonseasonal Holt smoothing with a damped trend to df[Xt].
+
+    alpha and beta smooth the level and slope. Each future slope contribution
+    is multiplied by phi in (0, 1], with 1 recovering ordinary Holt.
+    window restarts estimation in each complete window. center affects only
+    the historical alignment. h and freq control the future index.
+    Return historical levels and future forecasts in <Xt>_hat, retaining
+    the original columns when forecast_only=False.
+    """
+    if not 0 < phi <= 1:
+        raise ValueError("phi must be in (0, 1].")
+    if not (0 <= alpha <= 1 and 0 <= beta <= 1):
+        raise ValueError("alpha and beta must be in [0, 1].")
+    if isinstance(h, bool) or not isinstance(h, Integral) or h < 0:
+        raise ValueError("h must be a non-negative integer.")
+    if center and window is None:
+        raise ValueError("center=True requires a window size.")
+    values = df[Xt].to_numpy(dtype=float, na_value=np.nan)
+    if len(values) < 2 or not np.isfinite(values).all():
+        raise ValueError("At least two observations are required and all must be finite.")
+    if window is not None and (isinstance(window, bool) or not isinstance(window, Integral)
+                               or not 2 <= window <= len(values)):
+        raise ValueError("window must be an integer between 2 and len(df).")
+
+    levels, trends = _holt_components(values, alpha, beta, window, phi)
+    return _trend_forecast(df, Xt, levels, trends, window, center, h, freq,
+                           forecast_only, phi)
+
+
+def _holt_components(values, alpha, beta, window, phi=1.0):
+    """Compute Holt levels and slopes for the full series or rolling windows."""
+    if window is None:
+        levels = np.empty(len(values))
+        trends = np.empty(len(values))
+        levels[0] = values[0]
+        trends[0] = values[1] - values[0]
+        for t in range(1, len(values)):
+            levels[t] = alpha * values[t] + (1 - alpha) * (levels[t-1] + phi * trends[t-1])
+            trends[t] = beta * (levels[t] - levels[t-1]) + (1 - beta) * phi * trends[t-1]
+    else:
+        windows = np.lib.stride_tricks.sliding_window_view(values, window)
+        levels = windows[:, 0]
+        trends = windows[:, 1] - levels
+        for observation in windows[:, 1:].T:
+            previous = levels
+            levels = alpha * observation + (1 - alpha) * (previous + phi * trends)
+            trends = beta * (levels - previous) + (1 - beta) * phi * trends
+    return levels, trends
+
+
+def optimize_holt_params(df, Xt, initial_params=(0.3, 0.2),
+                         bounds=((0, 1), (0, 1))):
+    """Fit ordinary Holt smoothing to df[Xt] by minimizing one-step MSE.
+
+    initial_params and bounds specify alpha and beta, in that order.
+    The first two observations initialize the level and slope. Return
+    alpha_opt, beta_opt, mse_min, success and the evaluation history.
+    """
+    return _optimize_holt(df[Xt], initial_params, bounds, damped=False)
+
+
+def optimize_holt_damped_params(df, Xt, initial_params=(0.3, 0.1, 0.95),
+                                bounds=((0, 1), (0, 1), (1e-6, 1))):
+    """Minimize one-step MSE for nonseasonal damped Holt on df[Xt].
+
+    initial_params and bounds follow the order alpha, beta, phi. Use the
+    full training history and exclude the two initialization observations.
+    Return fitted parameters, MSE, convergence status and evaluation history.
+    """
+    return _optimize_holt(df[Xt], initial_params, bounds, damped=True)
+
+
+def _optimize_holt(series, initial_params, bounds, *, damped):
+    """Fit the shared Holt recursion with fixed or estimated damping."""
+    names = ["alpha", "beta", "phi"] if damped else ["alpha", "beta"]
+    values = series.to_numpy(dtype=float, na_value=np.nan)
+    if len(values) < 3 or not np.isfinite(values).all():
+        raise ValueError("At least three observations are required and all must be finite.")
+    if len(bounds) != len(names) or len(initial_params) != len(names):
+        raise ValueError(f"Expected initial values and bounds for {', '.join(names)}.")
+    if any(not 0 <= lo <= hi <= 1 for lo, hi in bounds):
+        raise ValueError("Bounds must lie in [0, 1].")
+    if damped and bounds[2][0] <= 0:
+        raise ValueError("The lower bound for phi must be positive.")
+
+    history = []
+
+    def objective(params):
+        """Score forecasts made before observing each target."""
+        alpha, beta = params[:2]
+        phi = params[2] if damped else 1.0
+        levels, trends = _holt_components(values, alpha, beta, None, phi)
+        predictions = levels[1:-1] + phi * trends[1:-1]
+        mse = np.mean((values[2:] - predictions) ** 2)
+        history.append((*params, mse))
+        return mse
+
+    result = minimize(objective, x0=initial_params, bounds=bounds, method="L-BFGS-B")
+    return {
+        **{f"{name}_opt": value for name, value in zip(names, result.x)},
+        "mse_min": result.fun,
+        "success": result.success,
+        "history": pd.DataFrame(history, columns=[*names, "mse"]),
+    }
 
 
 def _forecast(df, Xt, h, forecast_only, freq, *, use_mean):
@@ -443,3 +577,136 @@ def optimize_wma_weights(df, Xt, window):
         "mse_min": result.fun,
         "success": result.success
     }
+
+
+def _hw_initial(df, Xt, m, multiplicative):
+    """Estimate initial states from two complete cycles."""
+    x = df[Xt].to_numpy(dtype=float)
+    if not isinstance(m, Integral) or m < 2 or len(x) < 2 * m:
+        raise ValueError("Expected m >= 2 and at least two complete cycles.")
+    if not np.isfinite(x).all() or (multiplicative and np.any(x <= 0)):
+        raise ValueError("Use finite data, strictly positive for multiplicative seasonality.")
+    first = x[:m].mean()
+    slope = (x[m:2*m].mean() - first) / m
+    level = first + (m - 1) * slope / 2
+    baseline = level + (np.arange(m) - m + 1) * slope
+    if multiplicative:
+        if np.any(baseline <= 0):
+            raise ValueError("Initial levels must be positive.")
+        factors = x[:m] / baseline
+        factors /= factors.mean()
+    else:
+        factors = x[:m] - baseline
+    return x, level, slope, factors
+
+
+def _hw_components(initial, params, multiplicative):
+    """Update level, additive trend and seasonal states."""
+    x, first_level, slope, factors = initial
+    alpha, beta, gamma = params
+    m = len(factors)
+    level, trend, seasonal = np.full((3, len(x)), np.nan)
+    level[m-1], trend[m-1] = first_level, slope
+    seasonal[:m] = factors
+    for t in range(m, len(x)):
+        lag = seasonal[t-m]
+        adjusted = x[t] / lag if multiplicative else x[t] - lag
+        level[t] = alpha * adjusted + (1-alpha) * (level[t-1] + trend[t-1])
+        if multiplicative and not level[t] > 0:
+            raise ValueError("Multiplicative levels must stay positive.")
+        trend[t] = beta * (level[t] - level[t-1]) + (1-beta) * trend[t-1]
+        factor = x[t] / level[t] if multiplicative else x[t] - level[t]
+        seasonal[t] = gamma * factor + (1-gamma) * lag
+    return level, trend, seasonal
+
+
+def _hw_forecast(df, Xt, params, m, h, freq, forecast_only, *, multiplicative):
+    """Combine historical states and extrapolate the last seasonal cycle."""
+    if not isinstance(h, Integral) or h < 0:
+        raise ValueError("h must be a nonnegative integer.")
+    if not all(0 <= p <= 1 for p in params):
+        raise ValueError("Smoothing parameters must be in [0, 1].")
+    initial = _hw_initial(df, Xt, m, multiplicative)
+    level, trend, seasonal = _hw_components(initial, params, multiplicative)
+    combine = np.multiply if multiplicative else np.add
+    k = np.arange(1, h + 1)
+    future = combine(level[-1] + k * trend[-1], seasonal[-m + (k-1) % m])
+    result = df.reindex(extend_index(df.index, h, freq))
+    name = f"{Xt}_hat"
+    result[name] = np.concatenate((combine(level, seasonal), future))
+    return result[[name]] if forecast_only else result
+
+
+def holt_winters_additive_forecast(df, Xt, alpha, beta, gamma, m, h=1,
+                                   freq=None, forecast_only=True):
+    """Smooth df[Xt] with additive seasonality of period m.
+
+    alpha, beta and gamma control level, trend and seasonality in [0, 1].
+    Return <Xt>_hat with historical fits and h forecasts at frequency freq.
+    Set forecast_only=False to retain the original columns.
+    """
+    return _hw_forecast(df, Xt, (alpha, beta, gamma), m, h, freq, forecast_only,
+                        multiplicative=False)
+
+
+def holt_winters_multiplicative_forecast(df, Xt, alpha, beta, gamma, m, h=1,
+                                         freq=None, forecast_only=True):
+    """Smooth positive df[Xt] with multiplicative seasonality of period m.
+
+    alpha, beta and gamma control level, additive trend and seasonality.
+    Return <Xt>_hat with historical fits and h forecasts at frequency freq.
+    Set forecast_only=False to retain the original columns.
+    """
+    return _hw_forecast(df, Xt, (alpha, beta, gamma), m, h, freq, forecast_only,
+                        multiplicative=True)
+
+
+def _optimize_hw(df, Xt, m, initial_params, bounds, *, multiplicative):
+    """Minimize one-step MSE after the two initialization cycles."""
+    initial = _hw_initial(df, Xt, m, multiplicative)
+    x = initial[0]
+    if len(x) <= 2 * m:
+        raise ValueError("Optimization requires more than two cycles.")
+    if len(bounds) != 3 or any(not 0 <= lo <= hi <= 1 for lo, hi in bounds):
+        raise ValueError("Expected three bounds within [0, 1].")
+    history = []
+
+    def objective(params):
+        try:
+            level, trend, seasonal = _hw_components(initial, params, multiplicative)
+        except ValueError:
+            return 1e30
+        baseline = level[2*m-1:-1] + trend[2*m-1:-1]
+        lag = seasonal[m:-m]
+        prediction = baseline * lag if multiplicative else baseline + lag
+        mse = np.mean((x[2*m:] - prediction)**2)
+        history.append((*params, mse))
+        return mse
+
+    result = minimize(objective, initial_params, bounds=bounds, method="L-BFGS-B")
+    return {
+        "alpha_opt": result.x[0], "beta_opt": result.x[1],
+        "gamma_opt": result.x[2], "mse_min": result.fun,
+        "success": bool(result.success and result.fun < 1e30),
+        "history": pd.DataFrame(history, columns=["alpha", "beta", "gamma", "mse"]),
+    }
+
+
+def optimize_holt_winters_additive_params(
+        df, Xt, m, initial_params=(0.3, 0.1, 0.2), bounds=((0, 1),) * 3):
+    """Fit additive Holt-Winters on df[Xt] with seasonal period m.
+
+    initial_params and bounds apply to alpha, beta and gamma in order.
+    Return optimal parameters, one-step MSE, success flag and evaluation history.
+    """
+    return _optimize_hw(df, Xt, m, initial_params, bounds, multiplicative=False)
+
+
+def optimize_holt_winters_multiplicative_params(
+        df, Xt, m, initial_params=(0.3, 0.1, 0.2), bounds=((0, 1),) * 3):
+    """Fit multiplicative Holt-Winters on positive df[Xt] with period m.
+
+    initial_params and bounds apply to alpha, beta and gamma in order.
+    Return optimal parameters, one-step MSE, success flag and evaluation history.
+    """
+    return _optimize_hw(df, Xt, m, initial_params, bounds, multiplicative=True)
