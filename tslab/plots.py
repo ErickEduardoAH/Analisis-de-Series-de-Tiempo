@@ -1,6 +1,7 @@
 """Time series plots, reference lines and bands."""
 
 from decimal import Decimal, ROUND_DOWN
+from statistics import NormalDist
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -327,6 +328,100 @@ def ts_series(
         xlim = (0, len(df) * 1.015)
     return _format_axes(fig, ax, title, xlabel, column if ylabel is None else ylabel,
                         xticks, yticks, xlim, ylim, legend)
+
+
+def _plot_stem(ax, lags, values, title, ylabel, color, marker, markersize,
+               linewidth, ylim, *, limit=None):
+    """Representa una función discreta mediante líneas verticales."""
+    fig, ax = _plot_axes(ax, None)
+    ax.axhline(0, color="black", linewidth=0.9, zorder=2)
+    outside = np.zeros(len(lags), dtype=bool)
+    if limit is not None:
+        outside = (lags > 0) & (np.abs(values) > limit)
+    for mask, shade in ((~outside, color), (outside, ORANGE)):
+        if mask.any():
+            ax.vlines(lags[mask], 0, values[mask], color=shade, linewidth=linewidth, zorder=3)
+            ax.plot(lags[mask], values[mask], linestyle="none", marker=marker,
+                    color=shade, markersize=markersize, zorder=4)
+
+    step = max(1, int(np.ceil((len(lags) - 1) / 20)))
+    ticks = lags[lags % step == 0]
+    limits = (lags.min() - 0.5, lags.max() + 0.5)
+    _format_axes(fig, ax, title, r"Rezago ($k$)", ylabel, ticks, None,
+                 limits, ylim, False)
+    ax.yaxis.label.set_fontsize(14)
+    ax.tick_params(axis="both", labelsize=12)
+    return ax
+
+
+def plot_acf_pacf(acf_df, pacf_df, *, figsize=(15, 5), color=MAINBLUE,
+                  marker="o", markersize=6, linewidth=1.5, ylim=None,
+                  include_zero=True, sample=True, nobs=None, bartlett=True):
+    """Grafica la ACF y la PACF previamente calculadas.
+
+    Cada DataFrame contiene una columna numérica (ACF o PACF) y los
+    rezagos como índice entero. include_zero=False omite el rezago cero.
+    Con sample=True, nobs es el tamaño de la serie original, sin contar
+    el calentamiento. Se muestran bandas puntuales de referencia del 95 %
+    con la fórmula de Bartlett para la ACF y límites constantes para la
+    PACF. Bartlett requiere todos los rezagos positivos desde 1 hasta el
+    máximo. Con bartlett=False ambas bandas son constantes (±1.96/√n).
+    Los valores fuera de las bandas se resaltan en naranja.
+    Con sample=False se muestran las funciones poblacionales sin bandas.
+    Ambos paneles comparten la escala vertical. Devuelve fig, axes.
+    """
+    if sample:
+        if (not isinstance(nobs, (int, np.integer)) or isinstance(nobs, bool)
+                or nobs < 1):
+            raise ValueError("Con sample=True indica el tamaño de la muestra con nobs=len(ar1_df).")
+        base = NormalDist().inv_cdf(0.975) / np.sqrt(nobs)
+
+    panels = []
+    for df, column in ((acf_df, "ACF"), (pacf_df, "PACF")):
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError(f"Se requiere un DataFrame para {column}.")
+        if column not in df or not pd.api.types.is_numeric_dtype(df[column]):
+            raise ValueError(f"Se requiere la columna numérica '{column}'.")
+        if (not pd.api.types.is_integer_dtype(df.index) or df.index.hasnans
+                or not df.index.is_unique or (df.index < 0).any()):
+            raise ValueError(f"El índice de {column} debe contener rezagos enteros no negativos y únicos.")
+        series = df[column].sort_index()
+        if not include_zero:
+            series = series[series.index != 0]
+        if series.empty or not np.isfinite(series.to_numpy(dtype=float, na_value=np.nan)).all():
+            raise ValueError(f"Se requieren correlaciones finitas para {column}.")
+        lags = series.index.to_numpy(dtype=int)
+        values = series.to_numpy(dtype=float)
+        limit = None
+        if sample:
+            limit = np.full(len(lags), base)
+            if column == "ACF" and bartlett:
+                positive = lags > 0
+                if not np.array_equal(lags[positive], np.arange(1, positive.sum() + 1)):
+                    raise ValueError("Bartlett requiere los rezagos consecutivos de la ACF desde 1.")
+                # Para k solo intervienen las autocorrelaciones de 1 a k-1.
+                previous = np.cumsum(values[positive] ** 2)
+                limit[lags > 1] *= np.sqrt(1 + 2 * previous[:-1])
+        panels.append((lags, values, limit))
+
+    fig, axes = plt.subplots(1, 2, figsize=figsize, sharey=True,
+                             facecolor="white", layout="constrained")
+    kind = "muestral" if sample else "poblacional"
+    titles = (f"Función de autocorrelación {kind}",
+              f"Función de autocorrelación parcial {kind}")
+    labels = ((r"$\hat{\rho}(k)$", r"$\hat{\phi}_{kk}$") if sample
+              else (r"$\rho(k)$", r"$\phi_{kk}$"))
+    for ax, (lags, values, limit), title, label in zip(axes, panels, titles, labels):
+        if sample and lags[-1] > 0:
+            k = lags[lags > 0]
+            bounds = limit[lags > 0]
+            x = np.r_[k[0] - 0.5, k, k[-1] + 0.5]
+            y = np.pad(bounds, 1, mode="edge")
+            ax.fill_between(x, -y, y, color=color, alpha=0.16, linewidth=0, zorder=1)
+            ax.plot(x, y, x, -y, color=color, linestyle="--", linewidth=1, zorder=2)
+        _plot_stem(ax, lags, values, title, label, color, marker, markersize,
+                   linewidth, ylim, limit=limit)
+    return fig, axes
 
 
 def scatter(df, x, y, *, color=MAINBLUE, marker="o", s=30, alpha=1.0,

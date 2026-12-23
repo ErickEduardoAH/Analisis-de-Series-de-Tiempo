@@ -128,135 +128,6 @@ class GaussianWhiteNoise:
 
         return 1.0 * (k == 0)
 
-    # Método auxiliar de visualización
-
-    def _plot_stem(
-            self,
-            ax,
-            lags,
-            values,
-            title,
-            ylabel,
-            color,
-            marker,
-            markersize,
-            linewidth,
-            ylim
-        ):
-        """Representa una función discreta mediante líneas verticales."""
-
-        # Fondo y cuadrícula
-        ax.set_facecolor(colors.SOFTBLUE)
-        ax.set_axisbelow(True)
-
-        ax.grid(
-            True,
-            color="#D3D3D3",
-            linewidth=0.6,
-            alpha=0.35
-        )
-
-        # Línea de referencia
-        ax.axhline(
-            0,
-            color="black",
-            linewidth=0.9,
-            zorder=2
-        )
-
-        # Líneas verticales
-        ax.vlines(
-            lags,
-            0,
-            values,
-            color=color,
-            linewidth=linewidth,
-            zorder=3
-        )
-
-        # Marcadores
-        ax.plot(
-            lags,
-            values,
-            linestyle="none",
-            marker=marker,
-            color=color,
-            markersize=markersize,
-            zorder=4
-        )
-
-        # Título y etiquetas
-        ax.set_title(
-            title,
-            fontsize=15,
-            color=colors.MAINBLUE,
-            pad=12
-        )
-
-        ax.set_xlabel(
-            r"Rezago ($k$)",
-            fontsize=13,
-            labelpad=8
-        )
-
-        ax.set_ylabel(
-            ylabel,
-            fontsize=14,
-            labelpad=10
-        )
-
-        # Límites de los ejes
-        ax.set_xlim(lags.min() - 0.5, lags.max() + 0.5)
-
-        if ylim is not None:
-            ax.set_ylim(*ylim)
-
-        # Distribución de las etiquetas
-        step = max(1, int(np.ceil((len(lags)-1) / 20)))
-
-        ticks = lags[lags % step == 0]
-        ax.set_xticks(ticks)
-
-        # Eliminar bordes
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-
-        # Ejes con flechas
-        for endpoint in [(1, 0), (0, 1)]:
-
-            ax.annotate(
-                "",
-                xy=endpoint,
-                xytext=(0, 0),
-                xycoords="axes fraction",
-                arrowprops=dict(
-                    arrowstyle="->",
-                    color="black",
-                    linewidth=1.2,
-                    mutation_scale=15,
-                    shrinkA=0,
-                    shrinkB=0
-                ),
-                annotation_clip=False,
-                zorder=6
-            )
-
-        # Estilo de las marcas
-        ax.tick_params(
-            axis="both",
-            direction="inout",
-            length=6,
-            width=0.7,
-            color="#777777",
-            labelsize=12,
-            pad=5
-        )
-
-        for tick in ax.get_xticklabels() + ax.get_yticklabels():
-            tick.set_fontfamily("STIXGeneral")
-
-        return ax
-
     # Gráfica de la función de autocovarianza
 
     def plot_acov(
@@ -324,7 +195,7 @@ class GaussianWhiteNoise:
                 1.15 * self.variance
             )
 
-        self._plot_stem(
+        plots._plot_stem(
             ax=ax,
             lags=lags,
             values=self.acov(lags),
@@ -396,7 +267,7 @@ class GaussianWhiteNoise:
         )
 
         # Función de autocorrelación
-        self._plot_stem(
+        plots._plot_stem(
             ax=axes[0],
             lags=lags,
             values=self.acf(lags),
@@ -410,7 +281,7 @@ class GaussianWhiteNoise:
         )
 
         # Función de autocorrelación parcial
-        self._plot_stem(
+        plots._plot_stem(
             ax=axes[1],
             lags=lags,
             values=self.pacf(lags),
