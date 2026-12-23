@@ -214,3 +214,73 @@ def time_series_cv(df, Xt, forecast_function, initial_window, h=1, step=1,
     if return_forecasts:
         outputs.append(pd.concat(forecasts))
     return tuple(outputs) if len(outputs) > 1 else outputs[0]
+
+
+def statsmodels_cv(results, test, h=2, step=2, *, intervals=False, alpha=0.05):
+    """Refit a univariate statsmodels model on expanding windows.
+
+    Pass the original training fit and a chronological test Series. The
+    fitted model must support apply(refit=True) and forecast, without exog.
+    Only complete windows are returned. Overlapping dates retain one row
+    per forecast origin. AutoReg coefficients use phi_0 and phi_<lag>.
+    With intervals=True, get_prediction supplies pointwise prediction
+    intervals of nominal coverage 1-alpha for each horizon. Adds forecast_std,
+    lower, upper, inside (inclusive) and width to the returned table.
+    """
+    if intervals:
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be between 0 and 1.")
+        if not callable(getattr(results, "get_prediction", None)):
+            raise TypeError("Prediction intervals require get_prediction().")
+    if not isinstance(test, pd.Series):
+        raise TypeError("test must be a pandas Series.")
+    if not callable(getattr(results, "apply", None)) or not callable(getattr(results, "forecast", None)):
+        raise TypeError("Expected fitted results supporting apply and forecast.")
+    model = results.model
+    if model.exog is not None:
+        raise ValueError("Models with exogenous regressors are not supported.")
+    train = pd.Series(model.endog, index=model.data.row_labels)
+    if model.data.row_labels is None:
+        train.index = pd.RangeIndex(-len(train), 0)
+        if not pd.api.types.is_integer_dtype(test.index):
+            raise ValueError("Fit with a pandas Series to retain the training dates.")
+    data = pd.concat([train, test]).to_frame("actual")
+    if not np.isfinite(data.to_numpy(dtype=float)).all():
+        raise ValueError("Training and test values must be finite.")
+
+    names = list(model.exog_names or [])
+    if hasattr(model, "ar_lags"):
+        if model.trend in ("c", "ct"):
+            names[0] = "phi_0"
+        if model.ar_lags:
+            names[-len(model.ar_lags):] = [f"phi_{lag}" for lag in model.ar_lags]
+    else:
+        names = list(model.param_names)
+    coefficients = []
+    bounds = []
+
+    def predict(history, *, Xt, h, freq, forecast_only):
+        fitted = results.apply(history[Xt].to_numpy(), refit=True)
+        coefficients.append(np.asarray(fitted.params))
+        start = len(history)
+        if intervals:
+            prediction = fitted.get_prediction(start=start, end=start + h - 1)
+            values = prediction.predicted_mean
+            bounds.append(np.column_stack((prediction.se_mean, prediction.conf_int(alpha=alpha))))
+        else:
+            values = fitted.forecast(steps=h)
+        return pd.DataFrame({f"{Xt}_hat": np.asarray(values)},
+                            index=data.index[start:start + h])
+
+    _, forecasts = time_series_cv(data, "actual", predict, len(train), h=h,
+                                  step=step, return_forecasts=True)
+    forecasts = forecasts.drop(columns="Reference").rename(columns={
+        "Iteration": "window", "Horizon": "horizon", "actual_hat": "forecast",
+        "Error": "error",
+    })
+    forecasts[names] = np.repeat(coefficients, h, axis=0)
+    if intervals:
+        forecasts[["forecast_std", "lower", "upper"]] = np.vstack(bounds)
+        forecasts["inside"] = forecasts["actual"].between(forecasts["lower"], forecasts["upper"])
+        forecasts["width"] = forecasts["upper"] - forecasts["lower"]
+    return forecasts.rename_axis("date")

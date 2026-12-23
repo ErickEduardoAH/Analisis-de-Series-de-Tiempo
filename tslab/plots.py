@@ -72,6 +72,17 @@ def _bands(bands):
     return ((limits, {}) for limits in bands)
 
 
+def _y_bound(df, value):
+    """Resolve a constant or a numeric column for a varying band."""
+    if not isinstance(value, str):
+        return value
+    if value not in df.columns:
+        raise ValueError(f"La columna '{value}' de yband no existe en el DataFrame.")
+    if not pd.api.types.is_numeric_dtype(df[value]):
+        raise ValueError(f"La columna '{value}' de yband debe ser numérica.")
+    return df[value].to_numpy(dtype=float, na_value=np.nan)
+
+
 def _x_position(value, time):
     """Parse date strings using the time axis timezone."""
     if isinstance(time, pd.DatetimeIndex) and isinstance(value, str):
@@ -242,6 +253,9 @@ def ts_series(
         Horizontal and vertical spans, e.g. yband=(26, 28) or xband=[(1, 3),
         (6, 8)]. A mapping from pairs to ax.axhspan or ax.axvspan options
         customizes each span. Explicit facecolor overrides color.
+        Either yband bound can also name a numeric column, for example
+        yband=("lower", "upper") or yband=(0, "upper"). These bands use
+        ax.fill_between on the series time axis and skip missing bounds.
     band_color, band_alpha : color and float
         Default fill color and opacity (blue and 0.3).
     title, xlabel, ylabel : str, optional
@@ -306,7 +320,11 @@ def ts_series(
             options = mpl.cbook.normalize_kwargs(style, mpl.patches.Patch)
             # Matplotlib color would also override the band edge.
             options.setdefault("facecolor", options.pop("color", band_color))
-            span(start, end, **(band_defaults | options))
+            if span == ax.axhspan and (isinstance(start, str) or isinstance(end, str)):
+                ax.fill_between(time, _y_bound(df, start), _y_bound(df, end),
+                                **(band_defaults | options))
+            else:
+                span(start, end, **(band_defaults | options))
 
     line_defaults = dict(color=MAINBLUE, linestyle="-", linewidth=1.2, zorder=4)
     for references, draw in ((levels, ax.axhline), (verticals, ax.axvline)):
