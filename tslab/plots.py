@@ -78,11 +78,115 @@ def _x_position(value, time):
     return value
 
 
+def _plot_axes(ax, figsize):
+    """Prepara el fondo y la cuadrícula del panel."""
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize, facecolor="white", layout="constrained")
+    else:
+        fig = ax.figure
+
+    ax.set_facecolor(SOFTBLUE)
+    ax.set_axisbelow(True)
+    ax.grid(True, color="#D3D3D3", linewidth=0.6, alpha=0.35)
+    return fig, ax
+
+
+def _format_axes(fig, ax, title, xlabel, ylabel, xticks, yticks, xlim, ylim, legend):
+    """Aplica el estilo editorial a los ejes, las etiquetas y la leyenda."""
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    for endpoint in [(1, 0), (0, 1)]:
+        ax.annotate(
+            "", xy=endpoint, xytext=(0, 0), xycoords="axes fraction",
+            arrowprops=dict(arrowstyle="->", color="black", linewidth=1.2,
+                            mutation_scale=15, shrinkA=0, shrinkB=0),
+            annotation_clip=False, zorder=6,
+        )
+
+    ax.set_xlabel(xlabel, fontsize=13, labelpad=8)
+    ax.set_ylabel(ylabel, fontsize=13, labelpad=10)
+    if title:
+        ax.set_title(title, fontsize=15, color=MAINBLUE, pad=12)
+    if xticks is not None:
+        ax.set_xticks(xticks)
+    if yticks is not None:
+        ax.set_yticks(yticks)
+    if xlim is not None:
+        ax.set_xlim(xlim)
+    if ylim is not None:
+        ax.set_ylim(ylim)
+
+    ax.tick_params(axis="both", direction="inout", length=6, width=0.7,
+                   color="#777777", labelsize=13, pad=5)
+    for tick in ax.get_xticklabels() + ax.get_yticklabels():
+        tick.set_fontfamily("STIXGeneral")
+    if legend:
+        # Leave room for ticks and the horizontal axis label.
+        anchor = mpl.transforms.offset_copy(
+            ax.transAxes, fig=fig, y=-46 if xlabel else -25, units="points"
+        )
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, 0),
+                  bbox_transform=anchor, ncols=3, fontsize=11, handlelength=3,
+                  frameon=True, facecolor="white", edgecolor="#B0B0B0", framealpha=1)
+    return fig, ax
+
+
+def _histogram_data(df, config):
+    """Selecciona trayectorias completas o una fila entre realizaciones."""
+    if config is None:
+        return df, {}
+    if not isinstance(config, dict):
+        raise TypeError("vertical_histogram debe ser un diccionario.")
+    if "k" in config and not isinstance(config["k"], dict):
+        style = config.copy()
+        k = style.pop("k")
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)):
+            raise TypeError("k debe ser una posición entera de iloc.")
+        if not -len(df) <= k < len(df):
+            raise IndexError("La posición k está fuera del DataFrame.")
+        columns = style.pop("columns", None)
+        if columns is None:
+            columns = df.select_dtypes(include="number").columns
+        elif isinstance(columns, str):
+            columns = [columns]
+        values = df.iloc[k].loc[list(columns)].dropna()
+        if values.empty:
+            raise ValueError("No hay valores disponibles en la posición seleccionada.")
+        return pd.DataFrame({"values": values.to_numpy(dtype=float)}), {"values": style}
+    if not all(isinstance(style, dict) for style in config.values()):
+        raise TypeError("Se requiere un diccionario de estilos por columna.")
+    if len({style.get("stat", "count") for style in config.values()}) > 1:
+        raise ValueError("Los histogramas deben compartir la misma escala stat.")
+    return df, config
+
+
+def _vertical_histogram(ax, df, histograms):
+    """Añade un panel lateral con el mismo eje vertical que la serie."""
+    import seaborn as sns
+    from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+    side = make_axes_locatable(ax).append_axes("right", size="25%", pad=0, sharey=ax)
+    _plot_axes(side, None)
+    defaults = dict(color=MAINBLUE, bins="auto", alpha=0.5, kde=True,
+                    stat="count", edgecolor="white", linewidth=0.5)
+    labels = {"count": "Frecuencia", "density": "Densidad", "percent": "Porcentaje",
+              "frequency": "Frecuencia", "probability": "Probabilidad",
+              "proportion": "Proporción"}
+    for name, style in histograms.items():
+        options = defaults | style
+        sns.histplot(data=df, y=name, ax=side, **options)
+    side.tick_params(axis="y", left=False, labelleft=False)
+    side.xaxis.set_major_locator(mpl.ticker.MaxNLocator(nbins=4, prune="lower"))
+    _format_axes(ax.figure, side, None, labels[options["stat"]], "",
+                 None, None, None, None, False)
+
+
 def ts_series(
     df,
     column,
     *,
     additional=None,
+    vertical_histogram=None,
     color=MAINBLUE,
     levels=None,
     verticals=None,
@@ -116,6 +220,13 @@ def ts_series(
     additional : dict, optional
         Map column names to colors or ax.plot options such as linewidth,
         alpha, marker, linestyle and label. Lines are solid by default.
+    vertical_histogram : dict, optional
+        Map columns to seaborn.histplot options, e.g. {"Xt": {"bins": 30}}.
+        Alternatively, {"k": -1, "bins": 15} samples the last row across
+        numeric columns. k follows iloc (zero-based, negative from the end).
+        Use "columns" to select a subset of realizations.
+        Histograms share the vertical axis and use a 4:1 panel ratio.
+        KDE is enabled by default. The returned ax remains the main panel.
     color : str
         Main series color, default MAINBLUE.
     levels : dict, optional
@@ -161,20 +272,17 @@ def ts_series(
     if not isinstance(df, pd.DataFrame) or df.empty:
         raise ValueError("Se requiere un DataFrame con observaciones.")
     additional = additional or {}
+    hist_df, histograms = _histogram_data(df, vertical_histogram)
     for name in [column, *additional]:
         if name not in df.columns:
+            raise ValueError(f"La columna '{name}' no existe en el DataFrame.")
+    for name in histograms:
+        if name not in hist_df.columns:
             raise ValueError(f"La columna '{name}' no existe en el DataFrame.")
     if column in additional:
         raise ValueError("La columna principal no debe repetirse en additional.")
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=figsize, facecolor="white", layout="constrained")
-    else:
-        fig = ax.figure
-
-    ax.set_facecolor(SOFTBLUE)
-    ax.set_axisbelow(True)
-    ax.grid(True, color="#D3D3D3", linewidth=0.6, alpha=0.35)
+    fig, ax = _plot_axes(ax, figsize)
 
     time = df.index if use_index else np.arange(1, len(df) + 1)
     if isinstance(time, pd.PeriodIndex):
@@ -213,44 +321,44 @@ def ts_series(
                 options.setdefault("label", str(value))
             draw(position, **(line_defaults | options))
 
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-    for endpoint in [(1, 0), (0, 1)]:
-        ax.annotate(
-            "", xy=endpoint, xytext=(0, 0), xycoords="axes fraction",
-            arrowprops=dict(arrowstyle="->", color="black", linewidth=1.2,
-                            mutation_scale=15, shrinkA=0, shrinkB=0),
-            annotation_clip=False, zorder=6,
-        )
+    if histograms:
+        _vertical_histogram(ax, hist_df, histograms)
+    if xlim is None and not use_index:
+        xlim = (0, len(df) * 1.015)
+    return _format_axes(fig, ax, title, xlabel, column if ylabel is None else ylabel,
+                        xticks, yticks, xlim, ylim, legend)
 
-    ax.set_xlabel(xlabel, fontsize=13, labelpad=8)
-    ax.set_ylabel(column if ylabel is None else ylabel, fontsize=13, labelpad=10)
-    if title:
-        ax.set_title(title, fontsize=15, color=MAINBLUE, pad=12)
-    if xticks is not None:
-        ax.set_xticks(xticks)
-    if yticks is not None:
-        ax.set_yticks(yticks)
-    if xlim is not None:
-        ax.set_xlim(xlim)
-    elif not use_index:
-        ax.set_xlim(0, len(df) * 1.015)
-    if ylim is not None:
-        ax.set_ylim(ylim)
 
-    ax.tick_params(axis="both", direction="inout", length=6, width=0.7,
-                   color="#777777", labelsize=13, pad=5)
-    for tick in ax.get_xticklabels() + ax.get_yticklabels():
-        tick.set_fontfamily("STIXGeneral")
-    if legend:
-        # Leave room for ticks and the horizontal axis label.
-        anchor = mpl.transforms.offset_copy(
-            ax.transAxes, fig=fig, y=-46 if xlabel else -25, units="points"
-        )
-        ax.legend(loc="upper center", bbox_to_anchor=(0.5, 0),
-                  bbox_transform=anchor, ncols=3, fontsize=11, handlelength=3,
-                  frameon=True, facecolor="white", edgecolor="#B0B0B0", framealpha=1)
-    return fig, ax
+def scatter(df, x, y, *, color=MAINBLUE, marker="o", s=30, alpha=1.0,
+            title=None, xlabel=None, ylabel=None, figsize=(7, 5),
+            xticks=None, yticks=None, xlim=None, ylim=None, legend=False,
+            ax=None, **kwargs):
+    """Grafica dos columnas de df, omitiendo los pares con datos faltantes.
+
+    x e y son los nombres de las columnas horizontal y vertical. color,
+    marker, s (área en puntos cuadrados) y alpha controlan los marcadores.
+    title, xlabel e ylabel permiten personalizar los textos. xticks, yticks,
+    xlim e ylim fijan las marcas y los límites. legend activa la leyenda.
+    figsize indica el tamaño en pulgadas si no se proporciona un eje ax.
+    kwargs admite opciones de Axes.scatter como label, edgecolors o c.
+    Devuelve fig, ax sin mostrar la figura.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Se requiere un DataFrame.")
+    for name in (x, y):
+        if name not in df.columns:
+            raise ValueError(f"La columna '{name}' no existe en el DataFrame.")
+    if not (df[x].notna() & df[y].notna()).any():
+        raise ValueError("No hay pares de observaciones completos.")
+
+    fig, ax = _plot_axes(ax, figsize)
+    if "c" not in kwargs:
+        kwargs["color"] = color
+    kwargs.setdefault("label", str(y))
+    ax.scatter(df[x], df[y], marker=marker, s=s, alpha=alpha, **kwargs)
+    return _format_axes(fig, ax, title, x if xlabel is None else xlabel,
+                        y if ylabel is None else ylabel, xticks, yticks,
+                        xlim, ylim, legend)
 
 
 def ts_cv_errors(cv_df, horizon_df, metrics=("RMSE", "MAE"), *,
