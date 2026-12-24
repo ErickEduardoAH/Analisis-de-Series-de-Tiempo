@@ -532,3 +532,73 @@ def ts_cv_errors(cv_df, horizon_df, metrics=("RMSE", "MAE"), *,
                   title=title, xlabel=xlabel, ylabel="" if i and sharey else ylabel,
                   xticks=table.index[::stride], legend=legend, **primary)
     return fig, axes
+
+
+def plot_reciprocal_roots(roots, *, title="Raíces recíprocas", figsize=(5, 5.4),
+                          ax=None, colors=None, circle_color="#808080",
+                          fill_color="#F0FFF0", axis_color="#999999",
+                          title_color="black", show_labels=True, show_values=True,
+                          precision=3, **kwargs):
+    """Grafica 1/z para cada raíz real o compleja z, en el orden recibido.
+
+    roots contiene las raíces originales, por ejemplo np.roots([-phi_2,
+    -phi_1, 1]). colors acepta un color o una paleta cíclica. Los kwargs
+    adicionales se pasan a ax.scatter (s, marker, edgecolors, alpha...).
+    Devuelve fig, ax. Las raíces nulas no tienen recíproca finita.
+    """
+    z = np.asarray(roots, dtype=complex)
+    if z.ndim != 1 or not z.size or not np.isfinite(z).all() or (z == 0).any():
+        raise ValueError("Se requiere un vector de raíces finitas distintas de cero.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = 1 / z
+    if not np.isfinite(values).all():
+        raise ValueError("Las raíces recíprocas deben ser finitas.")
+    if sum([colors is not None, "color" in kwargs, "c" in kwargs]) > 1:
+        raise ValueError("Usa solo uno de colors, color o c.")
+    if colors is None:
+        colors = kwargs.pop("color", kwargs.pop("c", ["blue", ORANGE, TEAL, RED, MAINBLUE]))
+    palette = mpl.colors.to_rgba_array(colors)
+    if not len(palette):
+        raise ValueError("La paleta debe contener al menos un color.")
+    shades = palette[np.arange(len(z)) % len(palette)]
+    if ax is None:
+        fig, ax = plt.subplots(figsize=figsize, layout="constrained")
+        fig.get_layout_engine().set(h_pad=0.18, w_pad=0.12)
+    else:
+        fig = ax.figure
+    size = max(1.32, 1.25 * np.max(np.abs(values)))
+    ax.set(xlim=(-size, size), ylim=(-size, size), aspect="equal")
+    ax.set_axis_off()
+    ax.set_title(title, fontsize=15, weight="bold", color=title_color, pad=18)
+    ax.add_patch(plt.Circle((0, 0), 1, facecolor=fill_color, edgecolor=circle_color,
+                            linestyle=(0, (4, 4)), linewidth=1.3, zorder=0))
+    for direction, name, offset in [((1, 0), "Re", (10, 0)), ((0, 1), "Im", (14, 4))]:
+        end = np.array(direction) * size * 0.96
+        ax.annotate("", xy=end, xytext=-end,
+                    arrowprops=dict(arrowstyle="->", color=axis_color, lw=1, mutation_scale=16))
+        ax.annotate(name, end, xytext=offset, textcoords="offset points",
+                    fontsize=15, family="serif", color=axis_color, va="center")
+    for point, label, offset in [((0, 0), "0", (-9, -11)), ((1, 0), "1", (2, -12)),
+                                 ((-1, 0), "-1", (0, -12)), ((0, 1), "i", (-10, 0)),
+                                 ((0, -1), "-i", (-12, 0))]:
+        ax.annotate(f"${label}$", point, xytext=offset, textcoords="offset points",
+                    ha="center", va="center", fontsize=12)
+    style = dict(s=175, color=shades, zorder=4)
+    ax.scatter(values.real, values.imag, **(style | kwargs))
+    entries = []
+    for i, v in enumerate(values):
+        symbol = rf"\lambda_{{{i + 1}}}"
+        if show_labels:
+            above = v.imag > 0 or (v.imag == 0 and i % 2 == 0)
+            ax.annotate(f"${symbol}$", (v.real, v.imag), xytext=(0, 12 if above else -12),
+                        textcoords="offset points", ha="center", va="bottom" if above else "top",
+                        fontsize=14, color=shades[i], zorder=5)
+        number = np.format_float_positional(v.real, precision=precision, trim="-")
+        if v.imag:
+            number += np.format_float_positional(v.imag, precision=precision, trim="-", sign=True) + "i"
+        entries.append(f"${symbol}={number}$")
+    if show_values:
+        lines = ["    ".join(entries[i:i+2]) for i in range(0, len(entries), 2)]
+        ax.text(0.5, -0.04, "\n".join(lines), transform=ax.transAxes, ha="center",
+                va="top", fontsize=13, linespacing=1.5)
+    return fig, ax
