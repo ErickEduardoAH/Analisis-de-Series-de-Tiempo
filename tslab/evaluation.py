@@ -237,9 +237,10 @@ def statsmodels_cv(results, test, h=2, step=2, *, intervals=False, alpha=0.05):
     if not callable(getattr(results, "apply", None)) or not callable(getattr(results, "forecast", None)):
         raise TypeError("Expected fitted results supporting apply and forecast.")
     model = results.model
-    if model.exog is not None:
+    # k_exog no cuenta la constante que ARIMA guarda en exog.
+    if model.exog is not None and getattr(model, "k_exog", 1):
         raise ValueError("Models with exogenous regressors are not supported.")
-    train = pd.Series(model.endog, index=model.data.row_labels)
+    train = pd.Series(np.ravel(model.endog), index=model.data.row_labels)
     if model.data.row_labels is None:
         train.index = pd.RangeIndex(-len(train), 0)
         if not pd.api.types.is_integer_dtype(test.index):
